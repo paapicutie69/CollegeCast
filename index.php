@@ -66,7 +66,7 @@
                     {
                 ?>
                         <div class="d-flex justify-content-center form_container">
-                            <form method="POST">
+                            <form method="POST" id="signup-form">
                                 <div class="input-group mb-3">
                                     <div class="input-group-append">
                                         <span class="input-group-text"><i class="fas fa-user"></i></span>
@@ -183,64 +183,81 @@
     require("admin/inc/config.php");
 
     if(isset($_POST['sign_up_btn'])) {
-        $su_username = mysqli_real_escape_string($db, $_POST['su_username']);
-        $su_email = mysqli_real_escape_string($db, $_POST['su_email']);
-        $su_contact_no = mysqli_real_escape_string($db, $_POST['su_contact_no']);
-        $su_password = mysqli_real_escape_string($db, sha1($_POST['su_password']));
-        $su_retype_password = mysqli_real_escape_string($db, sha1($_POST['su_retype_password']));
-        $user_role = "Voter"; 
-    
-        // Check if user with the same contact number already exists
-        //$fetchingData = mysqli_query($db, "SELECT * FROM users WHERE contact_no = '". $su_contact_no ."'") or die(mysqli_error($db));
-        $fetchingData = mysqli_query($db, "SELECT * FROM users WHERE contact_no = '$su_contact_no' OR email = '$su_email'") or die(mysqli_error($db));
-        if(mysqli_num_rows($fetchingData) > 0) 
+        $su_username = trim($_POST['su_username']);
+        $su_email = trim($_POST['su_email']);
+        $su_contact_no = trim($_POST['su_contact_no']);
+        $su_password = $_POST['su_password'];
+        $su_retype_password = $_POST['su_retype_password'];
+        $user_role = "Voter";
+
+        $checkStmt = mysqli_prepare($db, "SELECT id FROM users WHERE contact_no = ? OR email = ?");
+        mysqli_stmt_bind_param($checkStmt, "ss", $su_contact_no, $su_email);
+        mysqli_stmt_execute($checkStmt);
+        mysqli_stmt_store_result($checkStmt);
+
+        if(mysqli_stmt_num_rows($checkStmt) > 0)
         {
-            // User already exists
-            $data = mysqli_fetch_assoc($fetchingData)
-             ?>
-             <script> location.assign("index.php?sign-up=1&Exist=1"); </script>
-             <?php
-        } 
+            mysqli_stmt_close($checkStmt);
+            ?>
+            <script> location.assign("index.php?sign-up=1&Exist=1"); </script>
+            <?php
+        }
         else
         {
-            // // Passwords match and user doesn't exist, proceed with registration
-             if($su_password == $su_retype_password ) {
-                 // Insert user into the database
-                 mysqli_query($db, "INSERT INTO users(username ,email, contact_no, password, user_role) VALUES('". $su_username ."','". $su_email ."', '". $su_contact_no ."', '". $su_password ."', '". $user_role ."')") or die(mysqli_error($db));
-                 ?>
-                 <script> location.assign("index.php?sign-up=1&registered=1"); </script>
-                 <?php
-             }
-              else 
-              {
-                 // Passwords don't match
-                 ?>
-                    <script> location.assign("index.php?sign-up=1&invalid=1"); </script>
-                 <?php
-                 }
+            mysqli_stmt_close($checkStmt);
+
+            if($su_password === $su_retype_password ) {
+                $hashed_password = password_hash($su_password, PASSWORD_DEFAULT);
+                $insertStmt = mysqli_prepare($db, "INSERT INTO users(username, email, contact_no, password, user_role) VALUES(?, ?, ?, ?, ?)");
+                mysqli_stmt_bind_param($insertStmt, "sssss", $su_username, $su_email, $su_contact_no, $hashed_password, $user_role);
+                mysqli_stmt_execute($insertStmt);
+                mysqli_stmt_close($insertStmt);
+                ?>
+                <script> location.assign("index.php?sign-up=1&registered=1"); </script>
+                <?php
+            }
+            else
+            {
+                ?>
+                <script> location.assign("index.php?sign-up=1&invalid=1"); </script>
+                <?php
+            }
         }
     }
     else if(isset($_POST['loginBtn']))
     {
-        $contact_no = mysqli_real_escape_string($db, $_POST['contact_no']);
-        $password = mysqli_real_escape_string($db, sha1($_POST['password']));
-        
+        $contact_no = trim($_POST['contact_no']);
+        $password = $_POST['password'];
 
-        // Query Fetch / SELECT
-        $fetchingData = mysqli_query($db, "SELECT * FROM users WHERE contact_no = '". $contact_no ."'") or die(mysqli_error($db));
+        $fetchingData = mysqli_prepare($db, "SELECT id, user_role, username, contact_no, password FROM users WHERE contact_no = ? LIMIT 1");
+        mysqli_stmt_bind_param($fetchingData, "s", $contact_no);
+        mysqli_stmt_execute($fetchingData);
+        $result = mysqli_stmt_get_result($fetchingData);
 
-        
-        if(mysqli_num_rows($fetchingData) > 0)
+        if($result && mysqli_num_rows($result) > 0)
         {
-            $data = mysqli_fetch_assoc($fetchingData);
+            $data = mysqli_fetch_assoc($result);
+            $storedPassword = $data['password'];
 
-            if($contact_no == $data['contact_no'] AND $password == $data['password'])
+            $isValidPassword = password_verify($password, $storedPassword);
+            $isLegacySha1Password = sha1($password) === $storedPassword;
+
+            if($contact_no === $data['contact_no'] && ($isValidPassword || $isLegacySha1Password))
             {
+                if($isLegacySha1Password)
+                {
+                    $upgradedHash = password_hash($password, PASSWORD_DEFAULT);
+                    $updateStmt = mysqli_prepare($db, "UPDATE users SET password = ? WHERE id = ?");
+                    mysqli_stmt_bind_param($updateStmt, "si", $upgradedHash, $data['id']);
+                    mysqli_stmt_execute($updateStmt);
+                    mysqli_stmt_close($updateStmt);
+                }
+
                 session_start();
                 $_SESSION['user_role'] = $data['user_role'];
                 $_SESSION['username'] = $data['username'];
                 $_SESSION['user_id'] = $data['id'];
-                
+
                 if($data['user_role'] == "Admin")
                 {
                     $_SESSION['key'] = "AdminKey";
@@ -263,11 +280,12 @@
 
         }else {
     ?>
-            <script> location.assign("index.php?sign-up=1&not_registered=1"); </script>
+            <script> location.assign("index.php?not_registered=1"); </script>
     <?php
 
         }
 
+        mysqli_stmt_close($fetchingData);
     }
 
 ?>
@@ -291,9 +309,12 @@
     }
 
     // Attach the validation function to the form submission
-    document.querySelector('form').addEventListener('submit', function(event) {
-        if (!validatePassword()) {
-            event.preventDefault(); // Prevent form submission if validation fails
-        }
-    });
+    var signupForm = document.getElementById('signup-form');
+    if (signupForm) {
+        signupForm.addEventListener('submit', function(event) {
+            if (!validatePassword()) {
+                event.preventDefault(); // Prevent form submission if validation fails
+            }
+        });
+    }
 </script>
